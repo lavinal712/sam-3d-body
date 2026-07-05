@@ -101,7 +101,7 @@ def main(args):
 
             skip = False
             try:
-                with np.load(output_npz_path) as data:
+                with np.load(output_npz_path, allow_pickle=True) as data:
                     data.files
                 skip = True
             except Exception as e:

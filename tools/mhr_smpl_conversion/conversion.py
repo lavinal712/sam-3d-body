@@ -410,6 +410,7 @@ class Conversion:
     def convert_sam3d_output_to_smpl(
         self,
         sam3d_outputs: list[dict[str, Any]],
+        is_tracking: bool = False,
         return_smpl_meshes: bool = False,
         return_smpl_parameters: bool = True,
         return_smpl_vertices: bool = False,
@@ -426,6 +427,8 @@ class Conversion:
 
         Args:
             sam3d_outputs: List of dictionaries containing the output of the SAM3D model.
+            is_tracking: Whether the input SAM3D data is a temporal sequence. If True, the function will
+                         use the previous frame's parameters as the initial parameters for the next frame.
             return_smpl_meshes: Whether to return the SMPL meshes. If True, the function will return a list
                                 of SMPL meshes.
             return_smpl_parameters: Whether to return the SMPL parameters. If True, the function will return a
@@ -518,7 +521,7 @@ class Conversion:
         conversion_results = self.convert_mhr2smpl(
             mhr_vertices=mhr_vertices,
             single_identity=False,
-            is_tracking=False,
+            is_tracking=is_tracking,
             return_smpl_meshes=return_smpl_meshes,
             return_smpl_parameters=return_smpl_parameters,
             return_smpl_vertices=return_smpl_vertices,
