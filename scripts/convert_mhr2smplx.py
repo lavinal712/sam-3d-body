@@ -21,6 +21,7 @@ import torch
 import trimesh
 from mhr.mhr import MHR
 from conversion import Conversion
+from scipy.spatial.transform import Rotation
 from tqdm import tqdm
 
 
@@ -87,6 +88,13 @@ def _parse_arguments():
     )
 
     parser.add_argument(
+        "--to_opengl",
+        default=False,
+        action="store_true",
+        help="Convert output SMPL-X params from OpenCV coords to OpenGL coords.",
+    )
+
+    parser.add_argument(
         "--num_shards",
         default=1,
         type=int,
@@ -112,6 +120,8 @@ def main(args):
         flat_hand_mean=True,
     ).to(device)
     mhr_model = MHR.from_files(lod=1, device=device)
+
+    rotation = np.diag([1, -1, -1]).astype(np.float32)
 
     old_cwd = os.getcwd()
     os.chdir(os.path.join(ROOT, "tools/mhr_smpl_conversion"))
@@ -203,6 +213,14 @@ def main(args):
                     else:
                         params[key] = np.array(value)
                 
+                if args.to_opengl:
+                    global_orient = params["global_orient"]
+                    transl = params["transl"]
+                    params["global_orient"] = Rotation.from_matrix(
+                        rotation @ Rotation.from_rotvec(global_orient).as_matrix()
+                    ).as_rotvec().reshape(global_orient.shape).astype(global_orient.dtype, copy=False)
+                    params["transl"] = transl * rotation.diagonal()
+
                 for i, output_path in enumerate(batch_output_paths):
                     output_params = {k: v[i] for k, v in params.items()}
                     tmp_path = f"{output_path}.tmp"
@@ -241,6 +259,14 @@ def main(args):
                         params[key] = value.detach().cpu().numpy()
                     else:
                         params[key] = np.array(value)
+
+                if args.to_opengl:
+                    global_orient = params["global_orient"]
+                    transl = params["transl"]
+                    params["global_orient"] = Rotation.from_matrix(
+                        rotation @ Rotation.from_rotvec(global_orient).as_matrix()
+                    ).as_rotvec().reshape(global_orient.shape).astype(global_orient.dtype, copy=False)
+                    params["transl"] = transl * rotation.diagonal()
 
                 for i, output_path in enumerate(batch_output_paths):
                     output_params = {k: v[i] for k, v in params.items()}
