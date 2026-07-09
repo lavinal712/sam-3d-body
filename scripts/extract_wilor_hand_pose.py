@@ -5,6 +5,7 @@ from glob import glob
 import cv2
 import numpy as np
 import torch
+from scipy.spatial.transform import Rotation as R
 from tqdm import tqdm
 from wilor_mini.pipelines.wilor_hand_pose3d_estimation_pipeline import WiLorHandPose3dEstimationPipeline
 
@@ -46,6 +47,8 @@ def main(args):
     device = torch.device("cuda") if torch.cuda.is_available() else torch.device("cpu")
     dtype = torch.float16
     pipe = WiLorHandPose3dEstimationPipeline(device=device, dtype=dtype)
+
+    rotation = np.diag([1, -1, -1]).astype(np.float32)
 
     images_list = sorted(
         [
@@ -96,6 +99,14 @@ def main(args):
                 print(f"No hand detected in {image_path}.")
                 continue
 
+            if args.to_opengl:
+                for hand_params in outputs:
+                    original_global_orient = hand_params["wilor_preds"]["global_orient"].copy()
+                    global_orient = hand_params["wilor_preds"]["global_orient"].reshape(3).copy()
+                    hand_params["wilor_preds"]["global_orient"] = R.from_matrix(
+                        rotation @ R.from_rotvec(global_orient).as_matrix()
+                    ).as_rotvec().reshape(original_global_orient.shape).astype(original_global_orient.dtype, copy=False)
+
         except Exception as e:
             print(f"Extraction failed for {image_path} with error: {e}")
             continue
@@ -133,6 +144,18 @@ if __name__ == "__main__":
         default="",
         type=str,
         help="Path to output folder (default: ./output/<image_folder_name>)",
+    )
+    parser.add_argument(
+        "--fast_skip",
+        default=False,
+        action="store_true",
+        help="Fast skip if output already exists.",
+    )
+    parser.add_argument(
+        "--to_opengl",
+        default=False,
+        action="store_true",
+        help="Convert output SMPL-X params from OpenCV coords to OpenGL coords.",
     )
     parser.add_argument(
         "--num_shards",

@@ -216,10 +216,29 @@ def main(args):
                 if args.to_opengl:
                     global_orient = params["global_orient"]
                     transl = params["transl"]
+
+                    with torch.no_grad():
+                        betas = torch.from_numpy(params["betas"]).to(device=device, dtype=torch.float32)
+                        root_joint = smplx_model(
+                            betas=betas,
+                            body_pose=torch.zeros((betas.shape[0], 63), device=device),
+                            global_orient=torch.zeros((betas.shape[0], 3), device=device),
+                            transl=torch.zeros((betas.shape[0], 3), device=device),
+                            left_hand_pose=torch.zeros((betas.shape[0], 45), device=device),
+                            right_hand_pose=torch.zeros((betas.shape[0], 45), device=device),
+                            expression=torch.zeros((betas.shape[0], 10), device=device),
+                            jaw_pose=torch.zeros((betas.shape[0], 3), device=device),
+                            leye_pose=torch.zeros((betas.shape[0], 3), device=device),
+                            reye_pose=torch.zeros((betas.shape[0], 3), device=device),
+                            return_verts=False,
+                        ).joints[:, 0].detach().cpu().numpy()
+
                     params["global_orient"] = Rotation.from_matrix(
                         rotation @ Rotation.from_rotvec(global_orient).as_matrix()
                     ).as_rotvec().reshape(global_orient.shape).astype(global_orient.dtype, copy=False)
-                    params["transl"] = transl * rotation.diagonal()
+                    params["transl"] = (
+                        transl * rotation.diagonal() + root_joint * rotation.diagonal() - root_joint
+                    ).astype(transl.dtype, copy=False)
 
                 for i, output_path in enumerate(batch_output_paths):
                     output_params = {k: v[i] for k, v in params.items()}
@@ -263,10 +282,29 @@ def main(args):
                 if args.to_opengl:
                     global_orient = params["global_orient"]
                     transl = params["transl"]
+
+                    with torch.no_grad():
+                        betas = torch.from_numpy(params["betas"]).to(device=device, dtype=torch.float32)
+                        root_joint = smplx_model(
+                            betas=betas,
+                            body_pose=torch.zeros((betas.shape[0], 63), device=device),
+                            global_orient=torch.zeros((betas.shape[0], 3), device=device),
+                            transl=torch.zeros((betas.shape[0], 3), device=device),
+                            left_hand_pose=torch.zeros((betas.shape[0], 45), device=device),
+                            right_hand_pose=torch.zeros((betas.shape[0], 45), device=device),
+                            expression=torch.zeros((betas.shape[0], 10), device=device),
+                            jaw_pose=torch.zeros((betas.shape[0], 3), device=device),
+                            leye_pose=torch.zeros((betas.shape[0], 3), device=device),
+                            reye_pose=torch.zeros((betas.shape[0], 3), device=device),
+                            return_verts=False,
+                        ).joints[:, 0].detach().cpu().numpy()
+
                     params["global_orient"] = Rotation.from_matrix(
                         rotation @ Rotation.from_rotvec(global_orient).as_matrix()
                     ).as_rotvec().reshape(global_orient.shape).astype(global_orient.dtype, copy=False)
-                    params["transl"] = transl * rotation.diagonal()
+                    params["transl"] = (
+                        transl * rotation.diagonal() + root_joint * rotation.diagonal() - root_joint
+                    ).astype(transl.dtype, copy=False)
 
                 for i, output_path in enumerate(batch_output_paths):
                     output_params = {k: v[i] for k, v in params.items()}
