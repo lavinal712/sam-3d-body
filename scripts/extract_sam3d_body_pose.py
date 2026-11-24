@@ -78,24 +78,51 @@ def main(args):
         ]
     )
 
-    # Split the files list into shards
-    shard_size = np.ceil(len(images_list) / args.num_shards).astype(int)
-    start = args.shard_id * shard_size
-    end = min(start + shard_size, len(images_list))
-    split_images_list = images_list[start:end]
-    print(f"Processing part {args.shard_id + 1}/{args.num_shards}, {start}:{end} out of {len(images_list)}.")
+    # Split the files list into shards (by video in video mode)
+    if args.video_mode:
+        video_dirs = sorted(
+            {
+                os.path.dirname(os.path.relpath(path, args.image_folder))
+                for path in images_list
+            }
+        )
+        shard_size = np.ceil(len(video_dirs) / args.num_shards).astype(int)
+        start = args.shard_id * shard_size
+        end = min(start + shard_size, len(video_dirs))
+        split_video_dirs = set(video_dirs[start:end])
+        split_images_list = [
+            path for path in images_list
+            if os.path.dirname(os.path.relpath(path, args.image_folder)) in split_video_dirs
+        ]
+    else:
+        shard_size = np.ceil(len(images_list) / args.num_shards).astype(int)
+        start = args.shard_id * shard_size
+        end = min(start + shard_size, len(images_list))
+        split_images_list = images_list[start:end]
+    video_outputs, skipped_videos = {}, set()
+    total_items = len(video_dirs) if args.video_mode else len(images_list)
+    print(f"Processing part {args.shard_id + 1}/{args.num_shards}, {start}:{end} out of {total_items}.")
 
     for image_path in tqdm(split_images_list):
         rel_path = os.path.relpath(image_path, args.image_folder)
         rel_dir = os.path.dirname(rel_path)
         image_name = os.path.splitext(os.path.basename(image_path))[0]
 
-        output_dir = os.path.join(output_folder, rel_dir)
+        if args.video_mode:
+            if rel_dir in skipped_videos:
+                continue
+            video_name = rel_dir or os.path.basename(os.path.normpath(args.image_folder))
+            output_npz_path = os.path.join(output_folder, f"{video_name}.npz")
+            output_dir = os.path.dirname(output_npz_path)
+        else:
+            output_dir = os.path.join(output_folder, rel_dir)
+            output_npz_path = os.path.join(output_dir, f"{image_name}.npz")
         os.makedirs(output_dir, exist_ok=True)
-        output_npz_path = os.path.join(output_dir, f"{image_name}.npz")
 
         if os.path.exists(output_npz_path):
             if args.fast_skip:
+                if args.video_mode:
+                    skipped_videos.add(rel_dir)
                 continue
 
             skip = False
@@ -108,6 +135,8 @@ def main(args):
                 os.remove(output_npz_path)
 
             if skip:
+                if args.video_mode:
+                    skipped_videos.add(rel_dir)
                 print(f"Skipping {image_path} as output already exists.")
                 continue
 
@@ -121,14 +150,21 @@ def main(args):
             )
             if len(outputs) == 0:
                 print(f"No person detected in {image_path}.")
+                if args.video_mode:
+                    video_outputs.setdefault(rel_dir, []).append((image_name, None))
                 continue
 
         except Exception as e:
             print(f"Extraction failed for {image_path} with error: {e}")
+            if args.video_mode:
+                video_outputs.setdefault(rel_dir, []).append((image_name, None))
             continue
 
         try:
             output_params = outputs[0]
+            if args.video_mode:
+                video_outputs.setdefault(rel_dir, []).append((image_name, output_params))
+                continue
             tmp_npz_path = f"{output_npz_path}.tmp"
             with open(tmp_npz_path, "wb") as f:
                 np.savez(f, **output_params)
@@ -138,7 +174,44 @@ def main(args):
             if os.path.exists(tmp_npz_path):
                 os.remove(tmp_npz_path)
 
-    print(f"Done processing part {args.shard_id + 1}/{args.num_shards}, {start}:{end} out of {len(images_list)}.")
+    if args.video_mode:
+        for rel_dir, frames in video_outputs.items():
+            video_name = rel_dir or os.path.basename(os.path.normpath(args.image_folder))
+            output_npz_path = os.path.join(output_folder, f"{video_name}.npz")
+            valid = np.asarray([params is not None for _, params in frames])
+            valid_frames = [params for _, params in frames if params is not None]
+            output_params = {
+                "frame_names": np.asarray([name for name, _ in frames]),
+                "valid": valid,
+            }
+            if valid_frames:
+                for key in valid_frames[0]:
+                    values = [params[key] for params in valid_frames]
+                    if all(value is not None for value in values):
+                        stacked = np.stack(values)
+                        fill_value = (
+                            np.nan
+                            if np.issubdtype(stacked.dtype, np.floating)
+                            else 0
+                        )
+                        output_params[key] = np.full(
+                            (len(frames), *stacked.shape[1:]),
+                            fill_value,
+                            dtype=stacked.dtype,
+                        )
+                        output_params[key][valid] = stacked
+
+            tmp_npz_path = f"{output_npz_path}.tmp"
+            try:
+                with open(tmp_npz_path, "wb") as f:
+                    np.savez_compressed(f, **output_params)
+                os.replace(tmp_npz_path, output_npz_path)
+            except Exception as e:
+                print(f"Failed to save {output_npz_path} with error: {e}")
+                if os.path.exists(tmp_npz_path):
+                    os.remove(tmp_npz_path)
+
+    print(f"Done processing part {args.shard_id + 1}/{args.num_shards}, {start}:{end} out of {total_items}.")
 
 
 if __name__ == "__main__":
@@ -246,6 +319,12 @@ if __name__ == "__main__":
         action="store_true",
         default=False,
         help="Fast skip if the image is already processed",
+    )
+    parser.add_argument(
+        "--video_mode",
+        action="store_true",
+        default=False,
+        help="Save one NPZ file per image subdirectory",
     )
     parser.add_argument(
         "--num_shards",

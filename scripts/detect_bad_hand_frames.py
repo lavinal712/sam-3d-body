@@ -3,6 +3,7 @@ import json
 import os
 import shutil
 from glob import glob
+import tempfile
 
 import cv2
 import numpy as np
@@ -716,6 +717,116 @@ def main(args):
             )
 
     os.makedirs(args.output_dir, exist_ok=True)
+    if args.video_mode:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            temp_args = argparse.Namespace(**vars(args))
+            source_roots = {
+                "smplx_dir": args.smplx_dir,
+                "smplx_wilor_dir": args.smplx_wilor_dir,
+                "wilor_dir": args.wilor_dir,
+            }
+
+            for arg_name, source_root in source_roots.items():
+                temp_root = os.path.join(temp_dir, arg_name)
+                setattr(temp_args, arg_name, temp_root)
+                video_paths = sorted(
+                    glob(os.path.join(source_root, "**", "*.npz"), recursive=True)
+                )
+                for video_path in video_paths:
+                    rel_path = os.path.relpath(video_path, source_root)
+                    frame_dir = os.path.join(
+                        temp_root, os.path.splitext(rel_path)[0]
+                    )
+                    os.makedirs(frame_dir, exist_ok=True)
+                    with np.load(video_path, allow_pickle=True) as data:
+                        frame_names = data["frame_names"].astype(str)
+                        valid = data["valid"].astype(bool)
+                        values = {
+                            key: data[key].copy()
+                            for key in data.files
+                            if key not in {"frame_names", "valid"}
+                        }
+                        for frame_idx in np.flatnonzero(valid):
+                            frame_path = os.path.join(
+                                frame_dir, f"{frame_names[frame_idx]}.npz"
+                            )
+                            if arg_name == "wilor_dir":
+                                np.savez(frame_path, values["arr_0"][frame_idx])
+                            else:
+                                np.savez(
+                                    frame_path,
+                                    **{
+                                        key: value[frame_idx]
+                                        for key, value in values.items()
+                                    },
+                                )
+
+            temp_args.output_dir = os.path.join(temp_dir, "output")
+            temp_args.video_mode = False
+            main(temp_args)
+
+            input_video_paths = sorted(
+                glob(
+                    os.path.join(args.smplx_dir, "**", "*.npz"),
+                    recursive=True,
+                )
+            )
+            for video_path in input_video_paths:
+                rel_path = os.path.relpath(video_path, args.smplx_dir)
+                frame_dir = os.path.join(
+                    temp_args.output_dir, os.path.splitext(rel_path)[0]
+                )
+                with np.load(video_path, allow_pickle=True) as data:
+                    frame_names = data["frame_names"].astype(str)
+
+                frames = []
+                for frame_name in frame_names:
+                    frame_path = os.path.join(frame_dir, f"{frame_name}.npz")
+                    frames.append(
+                        load_npz(frame_path)
+                        if os.path.exists(frame_path)
+                        else None
+                    )
+
+                valid = np.asarray(
+                    [params is not None for params in frames], dtype=bool
+                )
+                valid_frames = [
+                    params for params in frames if params is not None
+                ]
+                output_params = {
+                    "frame_names": frame_names,
+                    "valid": valid,
+                }
+                if valid_frames:
+                    for key in valid_frames[0]:
+                        values = [params[key] for params in valid_frames]
+                        stacked = np.stack(values)
+                        fill_value = (
+                            np.nan
+                            if np.issubdtype(stacked.dtype, np.floating)
+                            else 0
+                        )
+                        output_params[key] = np.full(
+                            (len(frames), *stacked.shape[1:]),
+                            fill_value,
+                            dtype=stacked.dtype,
+                        )
+                        output_params[key][valid] = stacked
+
+                output_path = os.path.join(args.output_dir, rel_path)
+                os.makedirs(os.path.dirname(output_path), exist_ok=True)
+                temporary_path = output_path + ".tmp"
+                with open(temporary_path, "wb") as file:
+                    np.savez_compressed(file, **output_params)
+                os.replace(temporary_path, output_path)
+
+            shutil.copy2(
+                os.path.join(temp_args.output_dir, "_bad_hand_frames.json"),
+                os.path.join(args.output_dir, "_bad_hand_frames.json"),
+            )
+        return
+
     video_dirs = sorted(
         root
         for root, _, files in os.walk(args.smplx_dir)
@@ -765,6 +876,7 @@ if __name__ == "__main__":
         )
     )
     parser.add_argument("--smplx_dir", required=True)
+    parser.add_argument("--video_mode", action="store_true", default=False)
     parser.add_argument("--smplx_wilor_dir", required=True)
     parser.add_argument("--image_dir", required=True)
     parser.add_argument("--wilor_dir", required=True)

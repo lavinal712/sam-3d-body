@@ -28,6 +28,91 @@ def compute_global_rotation(pose_axis_anges, joint_idx):
 def main(args):
     os.makedirs(args.output_dir, exist_ok=True)
 
+    if args.video_mode:
+        video_paths = sorted(
+            glob(os.path.join(args.smplx_dir, "**", "*.npz"), recursive=True)
+        )
+        print(f"Found {len(video_paths)} videos.")
+
+        for file_path in tqdm(video_paths):
+            rel_path = os.path.relpath(file_path, args.smplx_dir)
+            hands_path = os.path.join(args.hands_dir, rel_path)
+            output_path = os.path.join(args.output_dir, rel_path)
+            os.makedirs(os.path.dirname(output_path), exist_ok=True)
+
+            with np.load(file_path, allow_pickle=True) as data:
+                frame_names = data["frame_names"].astype(str)
+                valid = data["valid"].astype(bool)
+                smplx_params = {
+                    key: data[key].copy()
+                    for key in data.files
+                    if key not in {"frame_names", "valid"}
+                }
+
+            hands_by_frame = {}
+            if os.path.exists(hands_path):
+                with np.load(hands_path, allow_pickle=True) as data:
+                    hand_names = data["frame_names"].astype(str)
+                    hand_valid = data["valid"].astype(bool)
+                    hands_by_frame = {
+                        name: data["arr_0"][idx]
+                        for idx, name in enumerate(hand_names)
+                        if hand_valid[idx]
+                    }
+
+            for frame_idx in np.flatnonzero(valid):
+                global_orient = smplx_params["global_orient"][frame_idx].reshape(1, 3).copy()
+                body_pose = smplx_params["body_pose"][frame_idx].reshape(21, 3).copy()
+                left_hand_pose = smplx_params["left_hand_pose"][frame_idx].reshape(15, 3).copy()
+                right_hand_pose = smplx_params["right_hand_pose"][frame_idx].reshape(15, 3).copy()
+
+                full_body_pose = np.concatenate([global_orient, body_pose], axis=0)
+                left_elbow_global_rotation = compute_global_rotation(full_body_pose, 18)
+                right_elbow_global_rotation = compute_global_rotation(full_body_pose, 19)
+                hands_params = hands_by_frame.get(frame_names[frame_idx])
+                if hands_params is None:
+                    print(f"No hands params found for {rel_path}:{frame_names[frame_idx]}")
+                    continue
+
+                for hand_params in hands_params:
+                    is_right = bool(hand_params["is_right"])
+                    wilor_preds = hand_params["wilor_preds"]
+                    wrist_global_rotation = R.from_rotvec(
+                        wilor_preds["global_orient"].reshape(-1, 3)[0]
+                    ).as_matrix()
+                    hand_pose = wilor_preds["hand_pose"].reshape(15, 3).copy()
+
+                    if is_right:
+                        right_wrist_pose = np.linalg.inv(
+                            right_elbow_global_rotation
+                        ) @ wrist_global_rotation
+                        body_pose[20] = R.from_matrix(right_wrist_pose).as_rotvec()
+                        right_hand_pose = hand_pose
+                    else:
+                        left_wrist_pose = np.linalg.inv(
+                            left_elbow_global_rotation
+                        ) @ wrist_global_rotation
+                        body_pose[19] = R.from_matrix(left_wrist_pose).as_rotvec()
+                        left_hand_pose = hand_pose
+
+                smplx_params["body_pose"][frame_idx] = body_pose.reshape(
+                    smplx_params["body_pose"][frame_idx].shape
+                )
+                smplx_params["left_hand_pose"][frame_idx] = left_hand_pose.reshape(
+                    smplx_params["left_hand_pose"][frame_idx].shape
+                )
+                smplx_params["right_hand_pose"][frame_idx] = right_hand_pose.reshape(
+                    smplx_params["right_hand_pose"][frame_idx].shape
+                )
+
+            np.savez_compressed(
+                output_path,
+                frame_names=frame_names,
+                valid=valid,
+                **smplx_params,
+            )
+        return
+
     video_dirs = []
     for root, _, files in os.walk(args.smplx_dir):
         has_npz = any(file.endswith(".npz") for file in files)
@@ -110,6 +195,12 @@ if __name__ == "__main__":
         required=True,
         type=str,
         help="Path to the output directory",
+    )
+    parser.add_argument(
+        "--video_mode",
+        action="store_true",
+        default=False,
+        help="Read and save one NPZ file per video.",
     )
     args = parser.parse_args()
 
